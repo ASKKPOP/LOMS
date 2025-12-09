@@ -1,6 +1,6 @@
 # LOMS - Logistics & Inventory Management System
 
-LOMS is a comprehensive web-based solution designed to streamline logistics operations, inventory tracking, and staff management. It is built with a modern tech stack ensuring scalability, reliability, and ease of deployment via Docker.
+LOMS (Logistics & Inventory Management System) is a specialized web application engineered to digitize and automate the core operational workflows of a logistics facility. It replaces manual paper trails with a centralized, digital dashboard for inventory tracking, shipment lifecycle management, and staff time-keeping.
 
 ## 📋 Table of Contents
 
@@ -18,42 +18,48 @@ LOMS is a comprehensive web-based solution designed to streamline logistics oper
 
 ## 🏗 System Architecture
 
-The application is built using a **Next.js** (React) frontend integrated with server-side logic using **Server Actions**, connecting to a **PostgreSQL** database via **Prisma ORM**. The entire stack is containerized using **Docker**.
+The application is architected as a containerized micro-service, although currently deployed as a monolith for simplicity. It utilizes **Next.js 15** for both the frontend UI and the backend API (via Server Actions), ensuring type safety and performance.
 
 ### Architecture Diagram
 
 ```mermaid
 graph TD
-    User[User / Staff / Admin] -->|Browser| NextJS[Next.js App Container]
+    User[User / Staff / Admin] -->|HTTPS/Browser| NextJS[Next.js App Container]
     
-    subgraph "Next.js Application"
-        UI[React UI Components]
-        Router[App Router]
-        Actions[Server Actions API]
+    subgraph "Docker Host"
+        subgraph "Next.js Application"
+            UI[React UI Components]
+            Router[App Router]
+            Actions[Server Actions API]
+            Utils[Utility Functions]
+        end
+        
+        subgraph "Data Persistence"
+            Prisma[Prisma Client ORM]
+            DB[(PostgreSQL Database)]
+            Volume[Docker Volume: uploads/]
+        end
     end
     
     NextJS -->|Port 3000| UI
-    UI -->|Interacts| Actions
-    Actions -->|Queries| Prisma[Prisma Client]
-    
-    subgraph "Data Layer"
-        Prisma -->|TCP/5432| DB[(PostgreSQL Database)]
-        Actions -->|File System| Uploads[Local Uploads / Volume]
-    end
+    UI -->|Invoke| Actions
+    Actions -->|Query| Prisma
+    Prisma -->|TCP/5432| DB
+    Actions -->|Read/Write| Volume
 ```
 
 ### Tech Stack Details
-- **Frontend**: Next.js 15+ (App Router), Tailwind CSS, Lucide Icons.
-- **Backend**: Next.js Server Actions (No separate API server required).
-- **Database**: PostgreSQL 15.
-- **ORM**: Prisma (Type-safe database access).
-- **Infrastructure**: Docker & Docker Compose.
+- **Frontend**: Next.js 15+ (App Router), Tailwind CSS for styling, Lucide React for iconography.
+- **Backend**: Next.js Server Actions (replacing traditional REST API endpoints).
+- **Database**: PostgreSQL 15 (Robust relational database).
+- **ORM**: Prisma (Schema definition, migrations, and type-safe queries).
+- **Infrastructure**: Docker & Docker Compose (Containerization for "Write Once, Run Anywhere").
 
 ---
 
 ## 💾 Database Schema & Data Flow
 
-The system relies on a relational database model to ensure data integrity across inventory, shipments, and staff logs.
+The database is normalized to handling distinct operational domains while maintaining relationships for auditing (e.g., *User X* updated *Inventory Y*).
 
 ### Entity Relationship Diagram (ERD)
 
@@ -63,50 +69,52 @@ erDiagram
     USER ||--o{ TIME_ENTRY : logs
     
     USER {
-        string id PK
-        string email
+        string id PK "UUID"
+        string email "Unique"
         string firstName
         string lastName
         enum role "ADMIN | STAFF"
     }
 
     INVENTORY_ITEM {
-        string id PK
-        string type "CAR | TRUCK | MIXED"
-        int count
-        dateTime updatedAt
+        string id PK "UUID"
+        string type "Unique: CAR | TRUCK | MIXED"
+        int count "Current Stock Level"
+        dateTime updatedAt "Last Modified"
     }
 
     DAILY_COUNT {
-        string id PK
-        dateTime date
-        int carCount
-        int truckCount
-        int mixedCount
-        string userId FK
+        string id PK "UUID"
+        dateTime date "Submission Date"
+        int carCount "Snapshot Value"
+        int truckCount "Snapshot Value"
+        int mixedCount "Snapshot Value"
+        string userId FK "Submitter"
     }
 
     SHIPMENT ||--o{ DOCUMENT : contains
     SHIPMENT {
-        string id PK
-        string containerNumber
+        string id PK "UUID"
+        string containerNumber "Unique ID"
         string sealNumber
-        string status "LOADING | COMPLETED | SHIPPED"
-        dateTime date
+        string status "LOADING | COMPLETED | VGM_SUBMITTED | SHIPPED"
+        dateTime date "Booking Date"
+        float weight
     }
 
     DOCUMENT {
-        string id PK
-        string name
-        string url
-        string type "INVOICE | FORM_6..."
+        string id PK "UUID"
+        string name "Original Filename"
+        string url "Relative Path"
+        string type "INVOICE | FORM_6 | OBL | COI"
+        string shipmentId FK
     }
 
     TIME_ENTRY {
-        string id PK
-        dateTime clockIn
-        dateTime clockOut
-        string userId FK
+        string id PK "UUID"
+        dateTime clockIn "Start Time"
+        dateTime clockOut "End Time (Nullable)"
+        string userId FK "Employee"
     }
 ```
 
@@ -116,80 +124,81 @@ erDiagram
 
 ### 1. Inventory Management
 
-**Objective**: Track the daily counts of tires (Car, Truck, Mixed) and maintain a historical record of stock levels.
+**Objective**: To maintain an accurate, real-time count of tire inventory categorized by type, while preserving a historical audit trail of daily stock takes.
 
 **Process Flow**:
-1.  **View Status**: Admin logs in to the Dashboard to see current "Live" inventory counts.
-2.  **Stock Take**: Staff or Admin navigates to `/admin/inventory`.
-3.  **Submission**:
-    *   User clicks "New Daily Count".
-    *   Enters values for Car, Truck, and Mixed tires.
-    *   Submits the form.
-4.  **System Action**:
-    *   A new `DailyCount` record is created in the history log.
-    *   The `InventoryItem` table is updated (upserted) with the new live values.
-5.  **History**: The "Count History" table displays who submitted the count and when, providing an audit trail.
+1.  **Dashboard Overview**: The admin lands on the dashboard to see the `InventoryItem` table's current values (Live View).
+2.  **Daily Submission**:
+    *   Staff navigates to `/admin/inventory`.
+    *   Clicks **New Daily Count**.
+    *   Inputs physical counts for `Car`, `Truck`, and `Mixed` tires.
+3.  **Data Processing**:
+    *   **Audit**: A `DailyCount` record is inserted with the timestamp and submitter ID.
+    *   **Update**: The `InventoryItem` table is updated via an `upsert` operation to reflect the new current reality.
+4.  **Reporting**: Historical data is visualized in a table, allowing management to track stock trends over time.
 
 ### 2. Shipment Management
 
-**Objective**: Manage the lifecycle of shipping containers from loading to shipment, including documentation.
+**Objective**: To track the lifecycle of export containers and centralize all related shipping documentation.
 
 **Process Flow**:
-1.  **Creation**: Admin creates a new shipment with `Container Number`, `Seal Number`, `Weight`, and `Shipping Line`.
-2.  **Status Tracking**:
-    *   Initial Status: **LOADING** (Yellow indicator).
-    *   Updates: Status changed to **COMPLETED**, **VGM SUBMITTED**, or **SHIPPED** via dropdown.
-3.  **Documentation**:
-    *   Admin selects a shipment.
-    *   Uploads PDF/Image files (e.g., Invoice, Form 6, OBL).
-    *   Files are stored in the `./public/uploads` directory (mapped to Docker volume).
-    *   Links appear next to the shipment for easy access.
+1.  **Booking Entry**: Admin initiates a shipment record (`/admin/shipments`) with the `Container Number` and `Booking Date`.
+2.  **Lifecycle Tracking**:
+    *   **LOADING**: Container has arrived and is being stuffed.
+    *   **COMPLETED**: Loading finished, seal applied.
+    *   **VGM SUBMITTED**: Verified Gross Mass submitted to the shipping line.
+    *   **SHIPPED**: Container has left the facility / is on board.
+3.  **Document Management**:
+    *   Users upload critical files (Invoice, Form 6, OBL).
+    *   Files are renamed with a timestamp to prevent collisions and saved to the `public/uploads` volume.
+    *   Metadata is stored in the `Document` table linked to the `Shipment`.
 
 ### 3. Staff Time Tracking
 
-**Objective**: Simple and efficient clock-in/out system for employees without complex logins.
+**Objective**: To provide a friction-less clock-in experience for non-technical warehouse staff.
 
 **Process Flow**:
-1.  **Staff Portal**: Employee accesses `/staff/clock` (can be loaded on a tablet at the entrance).
+1.  **Kiosk Mode**: The `/staff/clock` page is designed to run on a shared tablet.
 2.  **Clock In**:
-    *   Selects name from the dropdown list.
-    *   Clicks **"Clock In"**.
-    *   System records `clockIn` timestamp in `TimeEntry`.
-3.  **Status Check**: The screen immediately shows "CLOCKED IN" and the start time.
-4.  **Clock Out**:
-    *   Employee selects name again at end of shift.
-    *   Clicks **"Clock Out"**.
-    *   System updates the record with `clockOut` timestamp.
-5.  **Admin Review**: Admin views `/admin/staff` to see:
-    *   Who is currently active.
-    *   Calculated duration of recent shifts (e.g., "8h 30m").
+    *   Staff member selects their name from a pre-populated list (derived from `User` table where role=STAFF).
+    *   System checks for any open (un-closed) time entries.
+    *   If none, a new `TimeEntry` is created with `clockIn = NOW()`.
+3.  **Clock Out**:
+    *   Staff selects name.
+    *   System finds the open entry and updates `clockOut = NOW()`.
+4.  **Payroll View**: Admin can view the `Staff Management` page to see calculated durations for all shifts, aiding in payroll processing.
 
 ---
 
 ## 📅 Project Plan & Roadmap
 
-The development process followed a structured plan to ensure all requirements were met.
+The development followed a phased "Frame-based" approach, utilizing the structure of a proven admin dashboard template while implementing custom business logic.
 
 ### Phase 1: Initialization & Infrastructure (✅ Completed)
-- [x] Set up Next.js 15+ environment with TypeScript.
-- [x] Configure Tailwind CSS and UI components (Shadcn/UI style).
-- [x] Establish Docker environment (`Dockerfile`, `docker-compose`).
-- [x] Initialize PostgreSQL database connection.
+- [x] **Project Scaffold**: Next.js 15 + TypeScript + Tailwind.
+- [x] **Containerization**: Dockerfile optimized for production (Multi-stage build).
+- [x] **Database Setup**: PostgreSQL instance via Docker Compose.
 
 ### Phase 2: Core Architecture (✅ Completed)
-- [x] Design Database Schema (Prisma).
-- [x] Implement `AdminLayout` with responsive sidebar.
-- [x] Create reusable components (`Button`, `Card`, `Table`).
+- [x] **Layout Implementation**: Responsive `AdminLayout` sidebar and header.
+- [x] **Schema Design**: Defined relational models in Prisma.
+- [x] **Component Library**: Developed atomic components (`Button`, `Badge`, `Input`).
 
 ### Phase 3: Feature Development (✅ Completed)
-- [x] **Inventory Module**: Live counts, history, server actions.
-- [x] **Shipment Module**: Container CRUD, status workflow, file uploads.
-- [x] **Staff Module**: Clock-in interface, admin reporting, duration calculation.
+- [x] **Inventory Module**:
+    - [x] Live Stock Tracking.
+    - [x] Historical Reporting.
+- [x] **Shipment Module**:
+    - [x] Container CRUD operations.
+    - [x] File Upload System (Local Volume).
+    - [x] Status Workflow Logic.
+- [x] **Staff Module**:
+    - [x] Kiosk Clock-in Interface.
+    - [x] Timesheet Calculation Logic.
 
-### Phase 4: Polish & Deployment (✅ Completed)
-- [x] Dashboard aggregation (combining all data sources).
-- [x] Landing page design.
-- [x] Final Docker integration testing.
+### Phase 4: Integration & Polish (✅ Completed)
+- [x] **Dashboard Aggregation**: Unified view of key metrics.
+- [x] **Deployment Prep**: Environment configuration and build optimization.
 
 ---
 
@@ -201,8 +210,6 @@ The development process followed a structured plan to ensure all requirements we
 
 ### Option A: Run with Docker (Recommended)
 
-This is the easiest way to run the entire stack (App + Database).
-
 1.  **Clone the repository**:
     ```bash
     git clone https://github.com/ASKKPOP/LOMS.git
@@ -213,16 +220,10 @@ This is the easiest way to run the entire stack (App + Database).
     ```bash
     docker-compose up --build
     ```
-    *This creates the database, runs migrations (if configured in entrypoint, otherwise see step 3), and starts the app.*
 
 3.  **Initialize Database** (One-time setup):
-    Open a new terminal window while Docker is running:
     ```bash
-    # Run migrations inside the container network or from local if node is installed
-    # Method 1 (Local Node installed):
-    DATABASE_URL="postgresql://loms:loms_secret@localhost:5432/loms_db?schema=public" npx prisma migrate dev --name init
-
-    # Method 2 (Via Docker container):
+    # Run migrations
     docker exec -it loms-app npx prisma migrate deploy
     ```
 
@@ -237,13 +238,12 @@ This is the easiest way to run the entire stack (App + Database).
     ```
 
 2.  **Start Database**:
-    You still need a database. You can use the docker-compose file just for the DB:
     ```bash
     docker-compose up -d db
     ```
 
 3.  **Setup Environment**:
-    Create a `.env` file (if not exists) with:
+    Create a `.env` file:
     ```env
     DATABASE_URL="postgresql://loms:loms_secret@localhost:5432/loms_db?schema=public"
     ```
@@ -263,6 +263,4 @@ This is the easiest way to run the entire stack (App + Database).
 ## 🔒 Security & Roles
 
 - **Admin Role**: Full access to Dashboard, Inventory editing, Shipment management, and Staff reports.
-- **Staff Role**: Limited access to the Staff Portal for clock-in/out.
-
-*(Note: For this initial version, role-based access control is implemented via UI separation. Integration with a robust auth provider like NextAuth.js is recommended for production).*
+- **Staff Role**: Restricted access, primarily for the Clock-in/out Kiosk.
