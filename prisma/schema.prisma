@@ -1,0 +1,86 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  ADMIN
+  STAFF
+}
+
+model User {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  password  String   // Hashed
+  firstName String?
+  lastName  String?
+  role      Role     @default(STAFF)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  timeEntries TimeEntry[]
+  dailyCounts DailyCount[]
+}
+
+model InventoryItem {
+  id        String   @id @default(uuid())
+  type      String   @unique // CAR, TRUCK, MIXED
+  count     Int      @default(0)
+  updatedAt DateTime @updatedAt
+}
+
+model DailyCount {
+  id        String   @id @default(uuid())
+  date      DateTime @default(now())
+  
+  carCount   Int
+  truckCount Int
+  mixedCount Int
+  
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  
+  createdAt DateTime @default(now())
+}
+
+model Shipment {
+  id              String   @id @default(uuid())
+  containerNumber String   @unique
+  sealNumber      String?
+  weight          Float?
+  date            DateTime
+  shippingLine    String?
+  status          String   @default("LOADING") // LOADING, COMPLETED, VGM_SUBMITTED, SHIPPED
+  
+  documents       Document[]
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+model Document {
+  id         String   @id @default(uuid())
+  name       String
+  url        String   // Path or S3 URL
+  type       String   // INVOICE, FORM_6, etc.
+  
+  shipmentId String
+  shipment   Shipment @relation(fields: [shipmentId], references: [id])
+  
+  createdAt  DateTime @default(now())
+}
+
+model TimeEntry {
+  id        String    @id @default(uuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id])
+  
+  clockIn   DateTime  @default(now())
+  clockOut  DateTime?
+  
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+}
